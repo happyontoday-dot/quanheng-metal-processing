@@ -15,6 +15,8 @@ export interface PresetElement {
   thumbnailUrl?: string;
   /** Filled SVG used as clipPath when this border element is set as canvas mask */
   clipSvg?: string;
+  /** URL to an SVG file — optional alternative to inline svg string */
+  svgUrl?: string;
 }
 
 export const presetElements: PresetElement[] = [
@@ -140,15 +142,15 @@ export const presetElements: PresetElement[] = [
         <circle cx="100" cy="100" r="35"/>
         <circle cx="100" cy="100" r="30" fill="var(--bg-primary, #f8f9fa)"/>
         <circle cx="100" cy="100" r="25"/>
-        ${Array.from({length: 16}, (_, i) => {
-          const angle = (i * 22.5) * Math.PI / 180;
-          const x1 = 100 + Math.cos(angle) * 45;
-          const y1 = 100 + Math.sin(angle) * 45;
-          const x2 = 100 + Math.cos(angle) * (i % 2 === 0 ? 85 : 65);
-          const y2 = 100 + Math.sin(angle) * (i % 2 === 0 ? 85 : 65);
-          const w = i % 2 === 0 ? 4 : 2;
-          return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="${w}" stroke-linecap="round"/>`;
-        }).join('\n        ')}
+        ${Array.from({ length: 16 }, (_, i) => {
+      const angle = (i * 22.5) * Math.PI / 180;
+      const x1 = 100 + Math.cos(angle) * 45;
+      const y1 = 100 + Math.sin(angle) * 45;
+      const x2 = 100 + Math.cos(angle) * (i % 2 === 0 ? 85 : 65);
+      const y2 = 100 + Math.sin(angle) * (i % 2 === 0 ? 85 : 65);
+      const w = i % 2 === 0 ? 4 : 2;
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="${w}" stroke-linecap="round"/>`;
+    }).join('\n        ')}
       </g>
     </svg>`
   },
@@ -190,14 +192,14 @@ export const presetElements: PresetElement[] = [
       <g fill="currentColor">
         <circle cx="100" cy="100" r="90" fill="none" stroke="currentColor" stroke-width="2"/>
         <circle cx="100" cy="100" r="75" fill="none" stroke="currentColor" stroke-width="1.5"/>
-        ${Array.from({length: 8}, (_, i) => {
-          const angle = i * 45;
-          return `<ellipse cx="100" cy="55" rx="18" ry="35" transform="rotate(${angle} 100 100)" fill="none" stroke="currentColor" stroke-width="2"/>`;
-        }).join('\n        ')}
-        ${Array.from({length: 8}, (_, i) => {
-          const angle = i * 45 + 22.5;
-          return `<ellipse cx="100" cy="65" rx="12" ry="25" transform="rotate(${angle} 100 100)" fill="none" stroke="currentColor" stroke-width="1.5"/>`;
-        }).join('\n        ')}
+        ${Array.from({ length: 8 }, (_, i) => {
+      const angle = i * 45;
+      return `<ellipse cx="100" cy="55" rx="18" ry="35" transform="rotate(${angle} 100 100)" fill="none" stroke="currentColor" stroke-width="2"/>`;
+    }).join('\n        ')}
+        ${Array.from({ length: 8 }, (_, i) => {
+      const angle = i * 45 + 22.5;
+      return `<ellipse cx="100" cy="65" rx="12" ry="25" transform="rotate(${angle} 100 100)" fill="none" stroke="currentColor" stroke-width="1.5"/>`;
+    }).join('\n        ')}
         <circle cx="100" cy="100" r="15"/>
         <circle cx="100" cy="100" r="10" fill="var(--bg-primary, #f8f9fa)"/>
         <circle cx="100" cy="100" r="5"/>
@@ -476,6 +478,66 @@ export const presetElements: PresetElement[] = [
         <path d="M105 190 L95 190 L95 150 Q70 155 55 145 Q30 130 45 110 Q60 90 85 105 L95 95 Q75 80 65 65 Q55 50 75 35 Q90 25 100 45 Q110 25 125 35 Q145 50 135 65 Q125 80 105 95 L115 105 Q140 90 155 110 Q170 130 145 145 Q130 155 105 150 Z" />
       </g>
     </svg>`
+  },
+  {
+    id: 'flames',
+    name: 'Flames',
+    nameCn: '火焰',
+    category: 'nature',
+    type: 'svg',
+    svg: `<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+      <g fill="currentColor">
+        <path d="M100 10 Q110 40 100 70 Q125 55 140 90 Q150 120 120 150 Q150 140 165 170 Q140 185 100 190 Q60 185 35 170 Q50 140 80 150 Q50 120 60 90 Q75 55 100 10 Z"/>
+        <path d="M100 50 Q105 70 100 90 Q115 80 125 105 Q130 130 100 150 Q70 130 75 105 Q85 80 100 50 Z" fill="var(--bg-primary, #f8f9fa)" opacity="0.3"/>
+        <path d="M100 100 Q105 115 100 130 Q110 125 115 140 Q110 155 100 165 Q90 155 85 140 Q90 125 100 100 Z" fill="currentColor" opacity="0.6"/>
+      </g>
+    </svg>`
+  },
+  {
+    id: 'undulating-ground',
+    name: 'Undulating Ground',
+    nameCn: '自然起伏地面',
+    category: 'nature',
+    type: 'svg',
+    svg: `<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+      <g fill="currentColor">
+        <path d="M0 150 Q50 110 100 150 T200 150 L200 200 L0 200 Z" />
+        <path d="M0 170 Q60 140 120 170 T240 170 L240 200 L0 200 Z" opacity="0.5" transform="translate(-20, 10)"/>
+        <path d="M-50 185 Q40 165 130 185 T310 185 L310 200 L-50 200 Z" opacity="0.3" transform="translate(0, 5)"/>
+      </g>
+    </svg>`
+  },
+  {
+    id: 'art-element-1',
+    name: 'Artistic Curve 1',
+    nameCn: '艺术曲线 1',
+    category: 'symbols',
+    type: 'svg',
+    svgUrl: '/element_1.svg'
+  },
+  {
+    id: 'art-element-6',
+    name: 'Artistic Motif 6',
+    nameCn: '艺术图腾 6',
+    category: 'symbols',
+    type: 'svg',
+    svgUrl: '/element_6.svg'
+  },
+  {
+    id: 'deer-scene-2',
+    name: 'Deer Mountain Scene',
+    nameCn: '鹿鸣山涧',
+    category: 'nature',
+    type: 'svg',
+    svgUrl: '/2.svg'
+  },
+  {
+    id: 'deer-scene-no-deer',
+    name: 'Mountain Lake Background',
+    nameCn: '山涧远景',
+    category: 'nature',
+    type: 'svg',
+    svgUrl: '/2_no_deer.svg'
   }
 ];
 

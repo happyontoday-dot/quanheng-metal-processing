@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Canvas, FabricImage, FabricObject, ActiveSelection, Textbox, Text, Group, Control, controlsUtils, loadSVGFromURL, util, Point } from 'fabric';
+import { Canvas, FabricImage, FabricObject, ActiveSelection, Textbox, Text, Group, Control, controlsUtils, loadSVGFromURL, loadSVGFromString, util, Point, PencilBrush } from 'fabric';
 
 const customRotateControl = new Control({
   x: 0,
@@ -9,11 +9,11 @@ const customRotateControl = new Control({
   offsetY: 30, // Positioned 30px below bottom edge
   withConnection: false,
   actionName: 'rotate',
-  render: function(ctx: CanvasRenderingContext2D, left: number, top: number, styleOverride: any, fabricObject: any) {
+  render: function (ctx: CanvasRenderingContext2D, left: number, top: number, styleOverride: any, fabricObject: any) {
     const size = 28;
     ctx.save();
     ctx.translate(left, top);
-    
+
     // Background circle
     ctx.beginPath();
     ctx.arc(0, 0, size / 2, 0, Math.PI * 2);
@@ -28,7 +28,7 @@ const customRotateControl = new Control({
     ctx.shadowBlur = 4;
     ctx.shadowOffsetY = 2;
     ctx.fill();
-    
+
     // Rotate Icon (↻)
     ctx.fillStyle = '#1e293b';
     ctx.font = 'bold 16px Arial';
@@ -37,13 +37,14 @@ const customRotateControl = new Control({
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
     ctx.fillText('↻', 0, 1);
-    
+
     ctx.restore();
   }
 });
 
 
 import { presetElements, elementCategories, type PresetElement } from './data/presetElements';
+import { featuredWorks, type FeaturedWork } from './data/featuredWorks';
 import { v4 as uuidv4 } from 'uuid';
 
 // Metal color presets for the canvas background / preview
@@ -61,7 +62,19 @@ interface CanvasElement {
   name: string;
   category?: string;
   fabricObj: FabricObject;
+  thumbnailUrl?: string;
 }
+
+const generateThumbnail = (obj: FabricObject): string => {
+  try {
+    if (!obj) return '';
+    const maxDim = Math.max((obj.width || 1) * (obj.scaleX || 1), (obj.height || 1) * (obj.scaleY || 1));
+    const multiplier = maxDim > 0 ? Math.min(1, 64 / maxDim) : 1;
+    return obj.toDataURL({ format: 'png', multiplier });
+  } catch (e) {
+    return '';
+  }
+};
 
 interface SavedDesign {
   id: string;
@@ -73,7 +86,14 @@ interface SavedDesign {
 function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fabricCanvasRef = useRef<Canvas | null>(null);
-  const [activeTab, setActiveTab] = useState<'preset' | 'ai' | 'text'>('preset');
+  const [activeTab, setActiveTab] = useState<'preset' | 'ai' | 'text' | 'brush'>('preset');
+
+  // Brush state
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [brushColor, setBrushColor] = useState('#1a1a1a');
+  const [brushSize, setBrushSize] = useState(6);
+  const [brushOpacity, setBrushOpacity] = useState(1.0);
+  const brushStrokeCount = useRef(0);
   const [activeCategory, setActiveCategory] = useState('all');
   const [selectedElement, setSelectedElement] = useState<CanvasElement | null>(null);
   const [canvasElements, setCanvasElements] = useState<CanvasElement[]>([]);
@@ -85,11 +105,13 @@ function App() {
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [lastAutoSave, setLastAutoSave] = useState<string>('');
   const autoSaveTimerRef = useRef<any>(null);
+  const [isHandMode, setIsHandMode] = useState(false);
+  const isHandModeRef = useRef(false);
 
   const exportProps = [
-    '_customId', '_customName', '_customColorId', '_presetId', 
-    '_sourceType', '_isArcText', '_arcText', '_arcRadius', 
-    '_arcSpacing', '_arcStartAngle', '_arcPosition', 
+    '_customId', '_customName', '_customColorId', '_presetId',
+    '_sourceType', '_isArcText', '_arcText', '_arcRadius',
+    '_arcSpacing', '_arcStartAngle', '_arcPosition',
     '_arcFontSize', '_arcFontFamily', '_arcFontBold', '_arcFontItalic'
   ];
 
@@ -115,9 +137,9 @@ function App() {
           processedSvg = processedSvg.replace('<svg ', '<svg width="200" height="200" ');
         }
         const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(processedSvg);
-        
+
         await (obj as FabricImage).setSrc(dataUrl, { crossOrigin: 'anonymous' });
-        
+
         obj._customColorId = mc.id;
       }
     } else if (obj._isText) {
@@ -128,10 +150,54 @@ function App() {
     canvas.renderAll();
   };
 
+  // Dialog State
+  const confirmRef = useRef<((value: boolean) => void) | null>(null);
+  const promptRef = useRef<((value: string | null) => void) | null>(null);
+  const [dialogState, setDialogState] = useState<{
+    isOpen: boolean;
+    type: 'confirm' | 'prompt';
+    title: string;
+    message: string;
+    inputValue?: string;
+  } | null>(null);
+
+  const showConfirm = (message: string, title: string = '确认'): Promise<boolean> => {
+    return new Promise((resolve) => {
+      confirmRef.current = resolve;
+      setDialogState({ isOpen: true, type: 'confirm', title, message });
+    });
+  };
+
+  const showPrompt = (message: string, defaultValue: string = '', title: string = '输入'): Promise<string | null> => {
+    return new Promise((resolve) => {
+      promptRef.current = resolve;
+      setDialogState({ isOpen: true, type: 'prompt', title, message, inputValue: defaultValue });
+    });
+  };
+
+  const handleDialogClose = () => {
+    if (dialogState?.type === 'confirm') {
+      confirmRef.current?.(false);
+    } else if (dialogState?.type === 'prompt') {
+      promptRef.current?.(null);
+    }
+    setDialogState(null);
+  };
+
+  const handleDialogConfirm = () => {
+    if (dialogState?.type === 'confirm') {
+      confirmRef.current?.(true);
+    } else if (dialogState?.type === 'prompt') {
+      promptRef.current?.(dialogState.inputValue || null);
+    }
+    setDialogState(null);
+  };
+
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResults, setAiResults] = useState<string[]>([]);
   const [showExport, setShowExport] = useState(false);
   const [showSaveList, setShowSaveList] = useState(false);
+  const [galleryTab, setGalleryTab] = useState<'featured' | 'local'>('featured');
   const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>([]);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -145,7 +211,7 @@ function App() {
         console.error('Failed to load saved designs', e);
       }
     }
-    
+
     const favs = localStorage.getItem('metalforge-favorites');
     if (favs) {
       try {
@@ -189,6 +255,102 @@ function App() {
     setToast({ message, type });
     setTimeout(() => setToast(null), 2500);
   }, []);
+
+  const serializeCanvas = useCallback(() => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return null;
+    const data = canvas.toJSON(exportProps);
+    if (clipPathRef.current) {
+      data._clipElementId = (clipPathRef.current as any)._customId || (clipPathRef.current as any)._id;
+    }
+    return {
+      canvasData: data,
+      metalColorId: metalColor.id,
+      timestamp: Date.now()
+    };
+  }, [metalColor.id, exportProps]);
+
+  const restoreState = useCallback(async (state: any) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+
+    try {
+      const rawData = state.canvasData || state.data || state;
+      await canvas.loadFromJSON(rawData);
+
+      const mc = metalColors.find(c => c.id === state.metalColorId) || metalColor;
+      setMetalColor(mc);
+
+      const newElements: CanvasElement[] = [];
+      let clipTarget: FabricObject | null = null;
+      let clipTargetId: string | null = rawData?._clipElementId;
+
+      // Re-hydrate objects (fetch SVGs for presets, setup arc text)
+      const objects = canvas.getObjects();
+      for (const obj of objects) {
+        const anyObj = obj as any;
+
+        // Re-hydrate SVG presets
+        if (anyObj._sourceType === 'svg' && anyObj._presetId) {
+          const preset = presetElements.find(p => p.id === anyObj._presetId);
+          if (preset && preset.svg) {
+            const color = metalColors.find(c => c.id === anyObj._customColorId)?.color || mc.color;
+            let processedSvg = preset.svg.replace(/currentColor/g, color);
+            if (!processedSvg.match(/<svg[^>]*\swidth=/)) {
+              processedSvg = processedSvg.replace('<svg ', '<svg width="200" height="200" ');
+            }
+            const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(processedSvg);
+            if ((obj as any).setSrc) {
+              await (obj as any).setSrc(dataUrl, { crossOrigin: 'anonymous' });
+              // Ensure dimensions are set if missing from JSON
+              if (!obj.width || obj.width === 1) obj.set({ width: 200, height: 200 });
+            }
+          }
+        }
+
+        const id = anyObj._customId || uuidv4();
+        if (!anyObj._customId) anyObj._customId = id;
+        const name = anyObj._customName || '图层';
+        newElements.push({ id, name, fabricObj: obj });
+        if (id === clipTargetId) clipTarget = obj;
+
+        // Refresh coordinates to ensure selectability
+        obj.setCoords();
+      }
+
+      if (clipTargetId && clipTarget) {
+        canvas.getObjects().forEach(obj => {
+          if (obj !== clipTarget && obj.clipPath) obj.clipPath = clipTarget;
+        });
+      }
+
+      setCanvasElements(newElements);
+      setHasElements(newElements.length > 0);
+      if (clipTarget) {
+        clipPathRef.current = clipTarget;
+        setClipElementId(clipTargetId as string);
+      }
+      canvas.renderAll();
+      return true;
+    } catch (err) {
+      console.error('State restoration failed:', err);
+      return false;
+    }
+  }, [metalColor]);
+
+  const performAutoSave = useCallback(() => {
+    const state = serializeCanvas();
+    const canvas = fabricCanvasRef.current;
+    if (!state || !canvas || canvas.getObjects().length === 0) return;
+    localStorage.setItem('metalforge-autosave', JSON.stringify(state));
+    setLastAutoSave(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    console.log('Auto-saved at', new Date().toLocaleTimeString());
+  }, [serializeCanvas]);
+
+  const debouncedAutoSave = useCallback(() => {
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(performAutoSave, 2000);
+  }, [performAutoSave]);
 
   // Initialize Fabric.js canvas
   useEffect(() => {
@@ -245,7 +407,7 @@ function App() {
         setIsGroupSelection(false);
         return;
       }
-      
+
       if (activeObj instanceof ActiveSelection || activeObj.type === 'activeSelection') {
         setSelectedElement(null);
         setIsMultiSelection(true);
@@ -271,85 +433,58 @@ function App() {
       }
     };
 
-    const serializeCanvas = () => {
-      const canvas = fabricCanvasRef.current;
-      if (!canvas) return null;
-      const data = canvas.toJSON(exportProps);
-      if (clipPathRef.current) {
-        data._clipElementId = (clipPathRef.current as any)._customId || (clipPathRef.current as any)._id;
-      }
-      return {
-        canvasData: data,
-        metalColorId: metalColor.id,
-        timestamp: Date.now()
-      };
-    };
 
-    const performAutoSave = () => {
-      const state = serializeCanvas();
-      // Use canvas object count to avoid closure trap with canvasElements state
-      if (!state || canvas.getObjects().length === 0) return;
-      localStorage.setItem('metalforge-autosave', JSON.stringify(state));
-      setLastAutoSave(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      console.log('Auto-saved at', new Date().toLocaleTimeString());
-    };
-
-    const debouncedAutoSave = () => {
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = setTimeout(performAutoSave, 2000);
-    };
-
-    const restoreState = async (state: any) => {
-      const canvas = fabricCanvasRef.current;
-      if (!canvas) return;
-
-      try {
-        const rawData = state.canvasData || state.data || state;
-        await canvas.loadFromJSON(rawData);
-        
-        const mc = metalColors.find(c => c.id === state.metalColorId) || metalColor;
-        setMetalColor(mc);
-
-        const newElements: CanvasElement[] = [];
-        let clipTarget: FabricObject | null = null;
-        let clipTargetId: string | null = rawData?._clipElementId;
-
-        canvas.getObjects().forEach(obj => {
-          const anyObj = obj as any;
-          const id = anyObj._customId || uuidv4();
-          if (!anyObj._customId) anyObj._customId = id;
-          const name = anyObj._customName || '图层';
-          newElements.push({ id, name, fabricObj: obj });
-          if (id === clipTargetId) clipTarget = obj;
-        });
-        
-        if (clipTargetId && clipTarget) {
-          canvas.getObjects().forEach(obj => {
-            if (obj !== clipTarget && obj.clipPath) obj.clipPath = clipTarget;
-          });
-        }
-
-        setCanvasElements(newElements);
-        setHasElements(newElements.length > 0);
-        if (clipTarget) {
-          clipPathRef.current = clipTarget;
-          setClipElementId(clipTargetId as string);
-        }
-        canvas.renderAll();
-        return true;
-      } catch (err) {
-        console.error('State restoration failed:', err);
-        return false;
-      }
-    };
 
     canvas.on('selection:created', handleSelection);
     canvas.on('selection:updated', handleSelection);
     canvas.on('selection:cleared', handleSelection);
 
+    // Panning & zooming state
+    let isDragging = false;
+    let isSpaceDown = false;
+    let lastPosX = 0;
+    let lastPosY = 0;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Don't intercept if an input is focused or we are drawing
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        isSpaceDown = true;
+        if (!canvas.isDrawingMode) {
+          canvas.defaultCursor = 'grab';
+        }
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        isSpaceDown = false;
+        isDragging = false;
+        canvas.defaultCursor = 'default';
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
     // When user starts interacting with canvas directly, restore all objects' evented state
     // This undoes the temporary evented:false we set when selecting from the layer panel
-    canvas.on('mouse:down', () => {
+    canvas.on('mouse:down', (opt) => {
+      const evt = opt.e;
+
+      // Handle middle click OR Space + left click OR Hand Tool for panning
+      if ((isSpaceDown || evt.button === 1 || isHandModeRef.current) && !canvas.isDrawingMode) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        isDragging = true;
+        canvas.selection = false;
+        lastPosX = evt.clientX;
+        lastPosY = evt.clientY;
+        canvas.defaultCursor = 'grabbing';
+        return;
+      }
+
       const allObjs = canvas.getObjects();
       let needsRender = false;
       allObjs.forEach(obj => {
@@ -362,25 +497,89 @@ function App() {
       if (needsRender) canvas.renderAll();
     });
 
+    canvas.on('mouse:move', (opt) => {
+      if (isDragging) {
+        const e = opt.e;
+        const vpt = canvas.viewportTransform;
+        if (vpt) {
+          vpt[4] += e.clientX - lastPosX;
+          vpt[5] += e.clientY - lastPosY;
+          canvas.requestRenderAll();
+          lastPosX = e.clientX;
+          lastPosY = e.clientY;
+        }
+      }
+    });
+
+    canvas.on('mouse:up', (opt) => {
+      if (isDragging) {
+        if (canvas.viewportTransform) {
+          canvas.setViewportTransform(canvas.viewportTransform); // update coords
+        }
+        isDragging = false;
+        canvas.selection = true;
+        canvas.defaultCursor = isSpaceDown ? 'grab' : 'default';
+        if (isHandModeRef.current) {
+          setIsHandMode(false);
+          isHandModeRef.current = false;
+        }
+        canvas.requestRenderAll();
+      }
+    });
+
+    canvas.on('mouse:wheel', (opt) => {
+      const delta = opt.e.deltaY;
+      let zoom = canvas.getZoom();
+      // Adjust zoom speed
+      zoom *= 0.999 ** delta;
+      if (zoom > 20) zoom = 20; // max 2000%
+      if (zoom < 0.05) zoom = 0.05; // min 5%
+
+      canvas.zoomToPoint({ x: opt.e.offsetX, y: opt.e.offsetY } as Point, zoom);
+      opt.e.preventDefault();
+      opt.e.stopPropagation();
+
+      setZoom(Math.round(zoom * 100));
+    });
+
+    const updateAllThumbnails = () => {
+      setCanvasElements(prev => {
+        let changed = false;
+        const next = prev.map(el => {
+          try {
+            const thumb = generateThumbnail(el.fabricObj);
+            if (el.thumbnailUrl !== thumb) {
+              changed = true;
+              return { ...el, thumbnailUrl: thumb };
+            }
+          } catch (e) { }
+          return el;
+        });
+        return changed ? next : prev;
+      });
+    };
+
     canvas.on('object:modified', (e) => {
       if (e.target) {
         updateSelectedProps(e.target);
         syncClipPath(e.target);
       }
       debouncedAutoSave();
+      updateAllThumbnails();
     });
 
     canvas.on('object:added', (e) => {
-        if (e.target && e.target.controls) {
-            e.target.controls.mtr = customRotateControl;
-        }
-        setHasElements(true);
-        debouncedAutoSave();
+      if (e.target && e.target.controls) {
+        e.target.controls.mtr = customRotateControl;
+      }
+      setHasElements(true);
+      debouncedAutoSave();
+      setTimeout(updateAllThumbnails, 50);
     });
 
     canvas.on('object:removed', () => {
-        setHasElements(canvas.getObjects().length > 0);
-        debouncedAutoSave();
+      setHasElements(canvas.getObjects().length > 0);
+      debouncedAutoSave();
     });
 
     canvas.on('object:moving', (e) => {
@@ -407,26 +606,24 @@ function App() {
       debouncedAutoSave();
     });
 
-    // Handle session restoration
-    const savedAutoState = localStorage.getItem('metalforge-autosave');
-    if (savedAutoState) {
-        try {
-            const parsed = JSON.parse(savedAutoState);
-            const canRestore = (parsed.canvasData?.objects?.length > 0) || (parsed.objects?.length > 0);
-            if (canRestore) {
-                setTimeout(() => {
-                    if (confirm('检查到上次未保存的草稿，是否恢复？')) {
-                        restoreState(parsed);
-                        showToast('已恢复上次会话', 'success');
-                    } else {
-                        localStorage.removeItem('metalforge-autosave');
-                    }
-                }, 500);
-            }
-        } catch (e) {
-            console.error(e);
-        }
-    }
+    // Track brush strokes as canvas elements
+    canvas.on('path:created', (e: any) => {
+      const path = e.path;
+      if (path) {
+        brushStrokeCount.current += 1;
+        const id = uuidv4();
+        const name = `画笔笔画 ${brushStrokeCount.current}`;
+        (path as any)._customId = id;
+        (path as any)._customName = name;
+        (path as any)._sourceType = 'brush';
+
+        const newEl: CanvasElement = { id, name, fabricObj: path, thumbnailUrl: generateThumbnail(path) };
+        setCanvasElements(prev => [...prev, newEl]);
+        setHasElements(true);
+      }
+    });
+
+    // Session restoration disabled by user request
 
     // Handle resize
     const handleResize = () => {
@@ -442,11 +639,24 @@ function App() {
     window.addEventListener('resize', handleResize);
 
     return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('resize', handleResize);
       canvas.dispose();
       fabricCanvasRef.current = null;
     };
   }, []);
+
+  // Auto-disable drawing mode when switching away from brush tab
+  useEffect(() => {
+    if (activeTab !== 'brush' && isDrawing) {
+      setIsDrawing(false);
+      const canvas = fabricCanvasRef.current;
+      if (canvas) {
+        canvas.isDrawingMode = false;
+      }
+    }
+  }, [activeTab]);
 
   const updateSelectedProps = (obj: FabricObject) => {
     const el = canvasElements.find(e => e.fabricObj === obj);
@@ -462,7 +672,7 @@ function App() {
       };
       setSelectedElement(newEl);
     }
-    
+
     setPropX(Math.round(obj.left || 0));
     setPropY(Math.round(obj.top || 0));
     setPropW(Math.round((obj.width || 0) * (obj.scaleX || 1)));
@@ -477,16 +687,37 @@ function App() {
     if (!canvas) return;
 
     try {
-      let img: FabricImage;
+      let img: any;
 
-      if (element.type === 'svg' && element.svg) {
-        // SVG path: replace currentColor, ensure width/height, load as blob
-        let processedSvg = element.svg.replace(/currentColor/g, metalColor.color);
-        if (!processedSvg.match(/<svg[^>]*\swidth=/)) {
-          processedSvg = processedSvg.replace('<svg ', '<svg width="200" height="200" ');
+      if (element.type === 'svg') {
+        let svgContent = element.svg;
+
+        if (element.svgUrl && !svgContent) {
+          const response = await fetch(element.svgUrl);
+          svgContent = await response.text();
         }
-        const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(processedSvg);
-        img = await FabricImage.fromURL(dataUrl, {}, { crossOrigin: 'anonymous' });
+
+        if (svgContent) {
+          // SVG path: replace currentColor, black, and #000000 with active metal color
+          let processedSvg = svgContent
+            .replace(/currentColor/g, metalColor.color)
+            .replace(/fill="#000000"/g, `fill="${metalColor.color}"`)
+            .replace(/fill="black"/g, `fill="${metalColor.color}"`)
+            .replace(/ns\d+:/g, '');
+
+          // Instead of passing a data URL string to FabricImage (which embeds an <image> element that Illustrator ignores),
+          // we parse the SVG path strings natively so they export as proper <path> or <g> elements.
+          const { objects, options } = await loadSVGFromString(processedSvg);
+          if (!objects || objects.length === 0) {
+            showToast('无法解析SVG矢量数据', 'error');
+            return;
+          }
+          const group = util.groupSVGElements(objects, options);
+          img = group as any;
+        } else {
+          showToast('元素数据不完整', 'error');
+          return;
+        }
       } else if (element.type === 'png' && element.imageUrl) {
         // PNG path: load directly from URL
         img = await FabricImage.fromURL(element.imageUrl, {}, { crossOrigin: 'anonymous' });
@@ -494,13 +725,13 @@ function App() {
         showToast('元素数据不完整', 'error');
         return;
       }
-      
+
       const id = uuidv4();
       const size = 120;
       const scaleX = size / (img.width || 100);
       const scaleY = size / (img.height || 100);
       const scale = Math.min(scaleX, scaleY);
-      
+
       img.set({
         left: (canvas.width! / 2) - (size / 2) + Math.random() * 40 - 20,
         top: (canvas.height! / 2) - (size / 2) + Math.random() * 40 - 20,
@@ -521,7 +752,7 @@ function App() {
       (img as any)._sourceType = element.type;
       (img as any)._presetId = element.id;
       (img as any)._customColorId = metalColor.id;
-      
+
       canvas.add(img);
       canvas.setActiveObject(img);
 
@@ -537,7 +768,7 @@ function App() {
       setSelectedElement(newEl);
       setHasElements(true);
       updateSelectedProps(img);
-      
+
       showToast(`已添加 ${element.nameCn}`, 'success');
     } catch (err) {
       console.error('Failed to add element:', err);
@@ -669,7 +900,7 @@ function App() {
   }) => {
     const { text, radius, fontSize, fontWeight, fontStyle, fontFamily, color, spacing, isBottom, startAngle } = params;
     const chars = text.split('');
-    
+
     // Create hidden canvas to measure true text widths
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -679,16 +910,16 @@ function App() {
     const charWidths = chars.map(c => (ctx ? ctx.measureText(c).width : fontSize * 0.6) + extraSpace);
     const totalWidth = charWidths.reduce((a, b) => a + b, 0);
     const totalAngle = totalWidth / radius;
-    
+
     const startRad = (startAngle * Math.PI) / 180;
-    
-    let currentAngle = isBottom 
-      ? startRad + totalAngle / 2 
+
+    let currentAngle = isBottom
+      ? startRad + totalAngle / 2
       : startRad - totalAngle / 2;
 
     const textObjects = chars.map((char, i) => {
       const charSpan = charWidths[i] / radius;
-      const angle = isBottom 
+      const angle = isBottom
         ? currentAngle - charSpan / 2
         : currentAngle + charSpan / 2;
 
@@ -923,7 +1154,7 @@ function App() {
   // Generate themed SVGs based on prompt
   const generateAiSvgs = (prompt: string): string[] => {
     const svgs: string[] = [];
-    
+
     // Generate 4 variations
     for (let i = 0; i < 4; i++) {
       const seed = prompt.charCodeAt(0) + i * 37;
@@ -931,7 +1162,7 @@ function App() {
       const blob = new Blob([svg], { type: 'image/svg+xml' });
       svgs.push(URL.createObjectURL(blob));
     }
-    
+
     return svgs;
   };
 
@@ -939,7 +1170,7 @@ function App() {
   const createGenerativeSvg = (prompt: string, seed: number, variation: number): string => {
     const hash = (s: number) => ((s * 9301 + 49297) % 233280) / 233280;
     const r = (min: number, max: number) => Math.floor(hash(seed + variation * 100) * (max - min) + min);
-    
+
     // Different generation strategies based on variation
     const strategies = [
       // Strategy 0: Organic/floral shape
@@ -992,7 +1223,7 @@ function App() {
           const ey = 100 + Math.sin(angle) * (bodyHeight * 0.8 + len * 0.5);
           const mx = 100 + Math.cos(angle) * bodyWidth;
           const my = 100 + Math.sin(angle) * bodyHeight * 0.6;
-          parts += `<path d="M${mx},${my} Q${(mx+ex)/2 + r(-15,15)},${(my+ey)/2 + r(-15,15)} ${ex},${ey}" stroke="currentColor" stroke-width="${r(3,8)}" fill="none" stroke-linecap="round"/>`;
+          parts += `<path d="M${mx},${my} Q${(mx + ex) / 2 + r(-15, 15)},${(my + ey) / 2 + r(-15, 15)} ${ex},${ey}" stroke="currentColor" stroke-width="${r(3, 8)}" fill="none" stroke-linecap="round"/>`;
         }
         // Eyes
         parts += `<circle cx="90" cy="85" r="4" fill="var(--bg-primary, #0a0a0f)"/>`;
@@ -1004,8 +1235,8 @@ function App() {
         let frame = `<rect x="20" y="20" width="160" height="160" rx="10" fill="none" stroke="currentColor" stroke-width="4"/>`;
         frame += `<rect x="30" y="30" width="140" height="140" rx="6" fill="none" stroke="currentColor" stroke-width="1.5"/>`;
         // Corner ornaments
-        const corners = [[25,25], [175,25], [25,175], [175,175]];
-        corners.forEach(([cx,cy]) => {
+        const corners = [[25, 25], [175, 25], [25, 175], [175, 175]];
+        corners.forEach(([cx, cy]) => {
           frame += `<circle cx="${cx}" cy="${cy}" r="8" fill="currentColor"/>`;
           frame += `<circle cx="${cx}" cy="${cy}" r="4" fill="var(--bg-primary, #0a0a0f)"/>`;
         });
@@ -1072,7 +1303,7 @@ function App() {
     } else {
       canvas.remove(activeObj);
     }
-    
+
     canvas.discardActiveObject();
     canvas.renderAll();
 
@@ -1105,20 +1336,20 @@ function App() {
   const duplicateSelected = async () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    
+
     const activeObj = canvas.getActiveObject();
     if (!activeObj) return;
 
     try {
       const cloned = await activeObj.clone();
-      
+
       canvas.discardActiveObject();
-      
+
       cloned.set({
         left: (cloned.left || 0) + 20,
         top: (cloned.top || 0) + 20
       });
-      
+
       const newElements: CanvasElement[] = [];
 
       if (cloned.type === 'activeSelection') {
@@ -1153,9 +1384,9 @@ function App() {
         newElements.push({ id, name: (cloned as any)._customName, category: (cloned as any)._customCategory, fabricObj: cloned });
         canvas.setActiveObject(cloned);
       }
-      
+
       setCanvasElements(prev => [...prev, ...newElements]);
-      
+
       if (newElements.length === 1) {
         setSelectedElement(newElements[0]);
       } else {
@@ -1163,7 +1394,7 @@ function App() {
         setIsMultiSelection(true);
         setIsGroupSelection(false);
       }
-      
+
       canvas.requestRenderAll();
       showToast('已复制元素', 'success');
     } catch (err) {
@@ -1176,18 +1407,18 @@ function App() {
   const groupElements = () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    
+
     const activeObjects = canvas.getActiveObjects();
     if (activeObjects.length > 1) {
       canvas.discardActiveObject();
       activeObjects.forEach((obj: any) => canvas.remove(obj));
-      
+
       const group = new Group(activeObjects, {
         interactive: true,
         subTargetCheck: false,
       });
       canvas.add(group);
-      
+
       // Update our custom element tracking
       const newEl: CanvasElement = { id: uuidv4(), name: '编组', fabricObj: group };
       setCanvasElements(prev => {
@@ -1212,13 +1443,13 @@ function App() {
     if (activeObj && activeObj.type === 'group') {
       const objs = (activeObj as any).removeAll();
       canvas.remove(activeObj);
-      
+
       // Add restored objects back to canvas
       objs.forEach((obj: any) => canvas.add(obj));
-      
+
       const sel = new ActiveSelection(objs, { canvas });
       canvas.setActiveObject(sel);
-      
+
       // Update our custom element tracking
       setCanvasElements(prev => {
         const filtered = prev.filter(e => e.fabricObj !== activeObj);
@@ -1244,11 +1475,11 @@ function App() {
     if (!canvas) return;
     const activeObjects = canvas.getActiveObjects();
     if (activeObjects.length === 0) return;
-    
+
     activeObjects.forEach(obj => {
       obj.set('flipX', !obj.flipX);
     });
-    
+
     canvas.requestRenderAll();
   };
 
@@ -1258,11 +1489,11 @@ function App() {
     if (!canvas) return;
     const activeObjects = canvas.getActiveObjects();
     if (activeObjects.length === 0) return;
-    
+
     activeObjects.forEach(obj => {
       obj.set('flipY', !obj.flipY);
     });
-    
+
     canvas.requestRenderAll();
   };
 
@@ -1271,7 +1502,7 @@ function App() {
     const canvas = fabricCanvasRef.current;
     if (!canvas || !selectedElement) return;
     canvas.bringObjectForward(selectedElement.fabricObj);
-    
+
     setCanvasElements(prev => {
       const idx = prev.findIndex(c => c.id === selectedElement.id);
       if (idx > -1 && idx < prev.length - 1) {
@@ -1289,7 +1520,7 @@ function App() {
     const canvas = fabricCanvasRef.current;
     if (!canvas || !selectedElement) return;
     canvas.sendObjectBackwards(selectedElement.fabricObj);
-    
+
     setCanvasElements(prev => {
       const idx = prev.findIndex(c => c.id === selectedElement.id);
       if (idx > 0) {
@@ -1331,7 +1562,7 @@ function App() {
         return prev;
       });
     }
-    
+
     canvas.renderAll();
   };
 
@@ -1370,25 +1601,29 @@ function App() {
     newElements.splice(targetIdx, 0, movedItem);
 
     setCanvasElements(newElements);
-    
+
     // Sync with Fabric stack
     movedItem.fabricObj.moveTo(targetIdx);
     canvas.renderAll();
-    
+
     setDraggedIdx(null);
   };
 
 
-  // Zoom
+  // Zoom function for UI controls
   const handleZoom = (delta: number) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    
-    const newZoom = Math.max(25, Math.min(300, zoom + delta));
+
+    let currentScale = canvas.getZoom();
+    const currentZoom = Math.round(currentScale * 100);
+    const newZoom = Math.max(5, Math.min(2000, currentZoom + delta));
     const scale = newZoom / 100;
-    
-    canvas.setZoom(scale);
-    canvas.renderAll();
+
+    // Zoom to center of the visible area
+    const center = canvas.getCenterPoint();
+    canvas.zoomToPoint(new Point(center.x, center.y), scale);
+
     setZoom(newZoom);
   };
 
@@ -1445,30 +1680,31 @@ function App() {
         const foundPreset = presetElements.find(p => p.nameCn === el.name);
         const clipSvgStr = foundPreset?.clipSvg;
 
-        let maskImg: FabricImage;
+        let maskImg: any;
         if (clipSvgStr) {
-          // Add explicit 200x200 dimensions so the mask renders at the same intrinsic
-          // size as the border element (which also gets width/height="200" injected).
-          const clipSvgWithDims = clipSvgStr.replace('<svg ', '<svg width="200" height="200" ');
-          const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(clipSvgWithDims);
+          // Add explicit 200x200 dimensions and strip potential namespaces for valid vector parsing
+          const clipSvgWithDims = clipSvgStr.replace('<svg ', '<svg width="200" height="200" ').replace(/ns\d+:/g, '');
 
-          maskImg = await FabricImage.fromURL(dataUrl, {}, { crossOrigin: 'anonymous' });
+          const { objects, options } = await loadSVGFromString(clipSvgWithDims);
+          if (!objects || objects.length === 0) throw new Error("Invalid clip mask SVG vector data");
+          maskImg = util.groupSVGElements(objects, options);
         } else {
-          maskImg = await el.fabricObj.clone() as unknown as FabricImage;
+          maskImg = await el.fabricObj.clone();
         }
 
-        // Align mask precisely with the border element's position and scale
+        // Align mask precisely with the border element's center.
+        // Using getCenterPoint() and originX/Y: 'center' is the most robust way to align
+        // Fabric objects regardless of their individual path extents or rotation.
         const srcObj = el.fabricObj;
-        const borderW = (srcObj.width || 200) * (srcObj.scaleX || 1);
-        const borderH = (srcObj.height || 200) * (srcObj.scaleY || 1);
+        const center = srcObj.getCenterPoint();
         maskImg.set({
-          left: srcObj.left,
-          top: srcObj.top,
-          scaleX: borderW / (maskImg.width || 200),
-          scaleY: borderH / (maskImg.height || 200),
+          left: center.x,
+          top: center.y,
+          scaleX: srcObj.scaleX,
+          scaleY: srcObj.scaleY,
           angle: srcObj.angle || 0,
-          originX: srcObj.originX || 'left',
-          originY: srcObj.originY || 'top',
+          originX: 'center',
+          originY: 'center',
           absolutePositioned: true,
         });
         (maskImg as any)._targetId = el.id;
@@ -1496,12 +1732,13 @@ function App() {
 
 
   // Clear canvas
-  const clearCanvas = () => {
+  const clearCanvas = async () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    
+
     if (canvasElements.length > 0) {
-      if (!confirm('确定要清空当前画布吗？未保存的内容将丢失。')) return;
+      const confirmed = await showConfirm('确定要清空当前画布吗？未保存的内容将丢失。');
+      if (!confirmed) return;
     }
 
     canvas.clear();
@@ -1516,14 +1753,14 @@ function App() {
   };
 
   // Save current design to localStorage
-  const saveDesign = () => {
+  const saveDesign = async () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas || canvasElements.length === 0) {
       showToast('画布为空，无法保存', 'error');
       return;
     }
 
-    const name = prompt('请输入设计名称：', `设计 ${new Date().toLocaleDateString()}`);
+    const name = await showPrompt('请输入设计名称：', `设计 ${new Date().toLocaleDateString()}`);
     if (!name) return;
 
     const state = serializeCanvas();
@@ -1548,7 +1785,8 @@ function App() {
     try {
       // Prompt if current canvas is not empty
       if (canvasElements.length > 0) {
-        if (!confirm('加载设计将覆盖当前画布，是否继续？')) return;
+        const confirmed = await showConfirm('加载设计将覆盖当前画布，是否继续？', '警告');
+        if (!confirmed) return;
       }
 
       await restoreState(design);
@@ -1573,7 +1811,7 @@ function App() {
         try {
           const content = event.target?.result as string;
           const json = JSON.parse(content);
-          
+
           // Check if it's our SavedDesign format or raw fabric JSON
           const designToLoad: SavedDesign = json.data && json.id ? json : {
             id: uuidv4(),
@@ -1581,7 +1819,7 @@ function App() {
             createdAt: Date.now(),
             data: json
           };
-          
+
           await loadDesign(designToLoad);
           showToast('成功加载 JSON 设计文件', 'success');
         } catch (err) {
@@ -1597,14 +1835,15 @@ function App() {
     } else {
       showToast('只支持 .svg 或 .json 格式的文件', 'error');
     }
-    
+
     // Clear input to allow uploading the same file again
     e.target.value = '';
   };
 
-  const deleteSavedDesign = (id: string, e: React.MouseEvent) => {
+  const deleteSavedDesign = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm('确定要永久删除这个设计吗？')) return;
+    const confirmed = await showConfirm('确定要永久删除这个设计吗？');
+    if (!confirmed) return;
     const updated = savedDesigns.filter(d => d.id !== id);
     setSavedDesigns(updated);
     localStorage.setItem('metalforge-designs', JSON.stringify(updated));
@@ -1620,7 +1859,7 @@ function App() {
       showToast('正在解析外部设计...', 'success');
       // Use Fabric's SVG parser to get individual objects
       const { objects } = await loadSVGFromURL(url);
-      
+
       const newElements: CanvasElement[] = [];
 
       objects.forEach((obj, idx) => {
@@ -1644,7 +1883,7 @@ function App() {
         const name = `图层 ${idx + 1} (${obj.type})`;
         (obj as any)._customId = id;
         (obj as any)._customName = name;
-        
+
         canvas.add(obj);
 
         newElements.push({
@@ -1657,7 +1896,7 @@ function App() {
       setCanvasElements(prev => [...prev, ...newElements]);
       setHasElements(true);
       canvas.renderAll();
-      
+
       showToast('已成功解析 SVG 为多个独立图层', 'success');
     } catch (err) {
       console.error('Failed to load external SVG:', err);
@@ -1670,7 +1909,7 @@ function App() {
     const base = activeCategory === 'all'
       ? presetElements
       : presetElements.filter(el => el.category === activeCategory);
-    
+
     // Sort so favorites are first
     return [...base].sort((a, b) => {
       const aFav = favorites.includes(a.id);
@@ -1686,7 +1925,7 @@ function App() {
     const newFavs = favorites.includes(elementId)
       ? favorites.filter(id => id !== elementId)
       : [...favorites, elementId];
-    
+
     setFavorites(newFavs);
     localStorage.setItem('metalforge-favorites', JSON.stringify(newFavs));
     showToast(favorites.includes(elementId) ? '已取消置顶' : '已设为置顶', 'success');
@@ -1710,7 +1949,7 @@ function App() {
         // If it's a textbox in editing mode, let the browser handle it
         if ((activeObj as any).isEditing) return;
         deleteSelected();
-      } 
+      }
       // Handle Ctrl+D Duplicate
       else if (e.ctrlKey && (e.key === 'd' || e.key === 'D')) {
         e.preventDefault();
@@ -1721,7 +1960,7 @@ function App() {
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;
         let moved = false;
-        
+
         switch (e.key) {
           case 'ArrowLeft':
             activeObj.set('left', (activeObj.left || 0) - step);
@@ -1740,7 +1979,7 @@ function App() {
             moved = true;
             break;
         }
-        
+
         if (moved) {
           activeObj.setCoords();
           canvas?.renderAll();
@@ -1767,21 +2006,21 @@ function App() {
 
 
         <div className="header-actions">
-          <button className="btn btn-ghost" onClick={() => setShowSaveList(true)} id="btn-save-list">
-            📂 我的设计
+          <button className="btn btn-ghost" onClick={() => { setGalleryTab('featured'); setShowSaveList(true); }} id="btn-showcase-gallery">
+            🌍 作品库
           </button>
-          
-          <input 
-            type="file" 
-            ref={fileInputRef} 
-            style={{ display: 'none' }} 
+
+          <input
+            type="file"
+            ref={fileInputRef}
+            style={{ display: 'none' }}
             onChange={handleFileUpload}
             accept=".svg,.json"
           />
           <button className="btn btn-ghost" onClick={() => fileInputRef.current?.click()} id="btn-load-external" style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>
             🎨 加载外部设计
           </button>
-          
+
           <button className="btn btn-ghost" onClick={saveDesign} id="btn-save">
             💾 保存
           </button>
@@ -1822,6 +2061,13 @@ function App() {
             >
               ✒ 文字
             </button>
+            <button
+              className={`sidebar-tab ${activeTab === 'brush' ? 'active' : ''}`}
+              onClick={() => setActiveTab('brush')}
+              id="tab-brush"
+            >
+              🖌️ 画笔
+            </button>
           </div>
 
           <div className="sidebar-content">
@@ -1842,15 +2088,15 @@ function App() {
                 </div>
 
                 {/* Global Material Selector */}
-                <div style={{ 
-                  padding: '8px 14px', 
+                <div style={{
+                  padding: '8px 14px',
                   borderRadius: '12px',
                   background: 'var(--bg-secondary)',
                   border: '1px solid var(--border-subtle)',
                   marginBottom: '16px',
                   whiteSpace: 'nowrap'
                 }}>
-                  <span style={{ 
+                  <span style={{
                     fontSize: '13px',
                     color: 'var(--text-secondary)',
                     verticalAlign: 'middle',
@@ -1862,12 +2108,12 @@ function App() {
                       onClick={() => setMetalColor(mc)}
                       title={mc.name}
                       id={`metal-color-${mc.id}`}
-                      style={{ 
+                      style={{
                         display: 'inline-block',
                         verticalAlign: 'middle',
-                        background: mc.gradient, 
-                        width: '22px', 
-                        height: '22px', 
+                        background: mc.gradient,
+                        width: '22px',
+                        height: '22px',
                         borderRadius: '5px',
                         border: '2px solid',
                         borderColor: metalColor.id === mc.id ? 'var(--accent-primary)' : 'rgba(0,0,0,0.15)',
@@ -1892,7 +2138,7 @@ function App() {
                       title={`点击添加 ${element.nameCn}`}
                       id={`preset-${element.id}`}
                     >
-                      <button 
+                      <button
                         className={`favorite-btn ${favorites.includes(element.id) ? 'active' : ''}`}
                         onClick={(e) => toggleFavorite(e, element.id)}
                         title={favorites.includes(element.id) ? "取消置顶" : "设为置顶"}
@@ -1910,11 +2156,31 @@ function App() {
                           </svg>
                         )}
                       </button>
-                      {element.type === 'svg' && element.svg ? (
-                        <div
-                          dangerouslySetInnerHTML={{ __html: element.svg }}
-                          style={{ color: metalColor.color, width: '100%', height: '100%' }}
-                        />
+                      {element.type === 'svg' ? (
+                        element.svg ? (
+                          <div
+                            dangerouslySetInnerHTML={{ __html: element.svg }}
+                            style={{ color: metalColor.color, width: '100%', height: '100%' }}
+                          />
+                        ) : element.svgUrl ? (
+                          <div
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              backgroundColor: metalColor.color,
+                              WebkitMaskImage: `url(${element.svgUrl})`,
+                              maskImage: `url(${element.svgUrl})`,
+                              WebkitMaskRepeat: 'no-repeat',
+                              maskRepeat: 'no-repeat',
+                              WebkitMaskPosition: 'center',
+                              maskPosition: 'center',
+                              WebkitMaskSize: 'contain',
+                              maskSize: 'contain',
+                              transition: 'background-color 0.3s ease'
+                            }}
+                            title={element.nameCn}
+                          />
+                        ) : null
                       ) : element.type === 'png' && (element.thumbnailUrl || element.imageUrl) ? (
                         <img
                           src={element.thumbnailUrl || element.imageUrl}
@@ -2403,6 +2669,205 @@ function App() {
                   </div>
                 </div>
               </div>
+            ) : activeTab === 'brush' ? (
+              <div className="ai-section animate-fade-in">
+                <div className="section-header">
+                  <span className="section-icon">🖌️</span>
+                  <h3>毛笔画笔</h3>
+                </div>
+
+                {/* Drawing mode toggle */}
+                <button
+                  className={`ai-generate-btn ${isDrawing ? 'drawing-active' : ''}`}
+                  onClick={() => {
+                    const canvas = fabricCanvasRef.current;
+                    if (!canvas) return;
+                    const newState = !isDrawing;
+                    setIsDrawing(newState);
+                    canvas.isDrawingMode = newState;
+                    if (newState) {
+                      const brush = new PencilBrush(canvas);
+                      brush.color = brushColor;
+                      brush.width = brushSize;
+                      (brush as any).opacity = brushOpacity;
+                      brush.strokeLineCap = 'round';
+                      brush.strokeLineJoin = 'round';
+                      canvas.freeDrawingBrush = brush;
+                      showToast('画笔已开启，在画布上自由绘制', 'success');
+                    } else {
+                      showToast('画笔已关闭', 'success');
+                    }
+                  }}
+                  style={{ width: '100%', marginBottom: '16px', background: isDrawing ? 'linear-gradient(135deg, #e74c3c, #c0392b)' : undefined }}
+                  id="brush-toggle"
+                >
+                  {isDrawing ? '🛑 停止绘画' : '🖌️ 开始绘画'}
+                </button>
+
+                {isDrawing && (
+                  <div style={{ padding: '8px 12px', background: 'rgba(231,76,60,0.1)', border: '1px solid rgba(231,76,60,0.3)', borderRadius: '8px', marginBottom: '16px', fontSize: '11px', color: '#e74c3c', textAlign: 'center' }}>
+                    ✨ 画笔模式已激活 — 在画布上按住鼠标拖动绘制
+                  </div>
+                )}
+
+                {/* Brush Size */}
+                <div style={{ marginBottom: '14px' }}>
+                  <div className="panel-section-title">笔刷粗细</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="range"
+                      className="panel-slider"
+                      min="1"
+                      max="40"
+                      value={brushSize}
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        setBrushSize(val);
+                        const canvas = fabricCanvasRef.current;
+                        if (canvas?.freeDrawingBrush) {
+                          canvas.freeDrawingBrush.width = val;
+                        }
+                      }}
+                      id="brush-size-slider"
+                    />
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)', minWidth: '35px', textAlign: 'right' }}>{brushSize}px</span>
+                  </div>
+                  {/* Visual preview of brush size */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '12px', marginTop: '8px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
+                    <div style={{ width: `${Math.min(brushSize, 40)}px`, height: `${Math.min(brushSize, 40)}px`, borderRadius: '50%', background: brushColor, opacity: brushOpacity, transition: 'all 0.2s' }} />
+                  </div>
+                </div>
+
+                {/* Brush Opacity */}
+                <div style={{ marginBottom: '14px' }}>
+                  <div className="panel-section-title">透明度</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="range"
+                      className="panel-slider"
+                      min="10"
+                      max="100"
+                      value={Math.round(brushOpacity * 100)}
+                      onChange={e => {
+                        const val = Number(e.target.value) / 100;
+                        setBrushOpacity(val);
+                        const canvas = fabricCanvasRef.current;
+                        if (canvas?.freeDrawingBrush) {
+                          (canvas.freeDrawingBrush as any).opacity = val;
+                        }
+                      }}
+                      id="brush-opacity-slider"
+                    />
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)', minWidth: '35px', textAlign: 'right' }}>{Math.round(brushOpacity * 100)}%</span>
+                  </div>
+                </div>
+
+                {/* Metal Color Palette */}
+                <div style={{ marginBottom: '14px' }}>
+                  <div className="panel-section-title">金属色</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                    {metalColors.map(mc => (
+                      <button
+                        key={mc.id}
+                        onClick={() => {
+                          setBrushColor(mc.color);
+                          const canvas = fabricCanvasRef.current;
+                          if (canvas?.freeDrawingBrush) {
+                            canvas.freeDrawingBrush.color = mc.color;
+                          }
+                        }}
+                        title={mc.name}
+                        style={{
+                          width: '28px', height: '28px', borderRadius: '6px', border: '2px solid',
+                          borderColor: brushColor === mc.color ? 'var(--accent-primary)' : 'rgba(0,0,0,0.1)',
+                          background: mc.gradient, cursor: 'pointer', padding: 0,
+                          outline: brushColor === mc.color ? '2px solid var(--accent-primary)' : 'none',
+                          outlineOffset: '1px', transition: 'all 0.15s'
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Extra Colors */}
+                <div style={{ marginBottom: '14px' }}>
+                  <div className="panel-section-title">更多颜色</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                    {[
+                      { name: '朱砂红', color: '#c0392b' },
+                      { name: '靛青', color: '#2c3e50' },
+                      { name: '墨绿', color: '#1a5c3a' },
+                      { name: '藏蓝', color: '#1a3a5c' },
+                      { name: '紫檀', color: '#5b2c6f' },
+                      { name: '赭石', color: '#8b5a2b' },
+                    ].map(c => (
+                      <button
+                        key={c.color}
+                        onClick={() => {
+                          setBrushColor(c.color);
+                          const canvas = fabricCanvasRef.current;
+                          if (canvas?.freeDrawingBrush) {
+                            canvas.freeDrawingBrush.color = c.color;
+                          }
+                        }}
+                        title={c.name}
+                        style={{
+                          width: '28px', height: '28px', borderRadius: '6px', border: '2px solid',
+                          borderColor: brushColor === c.color ? 'var(--accent-primary)' : 'rgba(0,0,0,0.1)',
+                          background: c.color, cursor: 'pointer', padding: 0,
+                          outline: brushColor === c.color ? '2px solid var(--accent-primary)' : 'none',
+                          outlineOffset: '1px', transition: 'all 0.15s'
+                        }}
+                      />
+                    ))}
+                  </div>
+                  {/* Custom color picker */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="color"
+                      value={brushColor}
+                      onChange={e => {
+                        setBrushColor(e.target.value);
+                        const canvas = fabricCanvasRef.current;
+                        if (canvas?.freeDrawingBrush) {
+                          canvas.freeDrawingBrush.color = e.target.value;
+                        }
+                      }}
+                      style={{ width: '32px', height: '32px', border: 'none', borderRadius: '6px', cursor: 'pointer', padding: 0 }}
+                      id="brush-color-picker"
+                    />
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>自定义颜色</span>
+                  </div>
+                </div>
+
+                {/* Quick brush presets */}
+                <div>
+                  <div className="panel-section-title">快速笔触</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {[
+                      { name: '细笔', size: 2, icon: '✏️' },
+                      { name: '中笔', size: 6, icon: '🖊️' },
+                      { name: '粗笔', size: 14, icon: '🖌️' },
+                      { name: '大号毛笔', size: 28, icon: '🪶' },
+                    ].map(preset => (
+                      <button
+                        key={preset.name}
+                        className={`size-preset-btn ${brushSize === preset.size ? 'active' : ''}`}
+                        onClick={() => {
+                          setBrushSize(preset.size);
+                          const canvas = fabricCanvasRef.current;
+                          if (canvas?.freeDrawingBrush) {
+                            canvas.freeDrawingBrush.width = preset.size;
+                          }
+                        }}
+                        style={{ fontSize: '11px' }}
+                      >
+                        {preset.icon} {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             ) : null}
           </div>
         </aside>
@@ -2560,12 +3025,34 @@ function App() {
               </div>
             </div>
 
-            {/* Zoom controls */}
-            <div className="zoom-controls" id="zoom-controls">
+            {/* Canvas controls */}
+            <div className="zoom-controls" id="canvas-controls">
+              <button
+                className={`btn-icon ${isHandMode ? 'active' : ''}`}
+                onClick={() => {
+                  const newMode = !isHandMode;
+                  setIsHandMode(newMode);
+                  isHandModeRef.current = newMode;
+                  if (fabricCanvasRef.current) {
+                    fabricCanvasRef.current.defaultCursor = newMode ? 'grab' : 'default';
+                  }
+                }}
+                title="平移工具 (Hand Tool)"
+                id="btn-hand"
+              >
+                ✋
+              </button>
+              <div className="toolbar-divider" style={{ height: '16px', margin: '0 4px' }} />
               <button className="btn-icon" onClick={() => handleZoom(-10)} title="缩小">➖</button>
               <span className="zoom-label">{zoom}%</span>
               <button className="btn-icon" onClick={() => handleZoom(10)} title="放大">➕</button>
-              <button className="btn-icon" onClick={() => { setZoom(100); fabricCanvasRef.current?.setZoom(1); fabricCanvasRef.current?.renderAll(); }} title="重置缩放">
+              <button className="btn-icon" onClick={() => {
+                setZoom(100);
+                if (fabricCanvasRef.current) {
+                  fabricCanvasRef.current.setViewportTransform([1, 0, 0, 1, 0, 0]);
+                  fabricCanvasRef.current.renderAll();
+                }
+              }} title="重置视图">
                 🔄
               </button>
             </div>
@@ -2578,8 +3065,8 @@ function App() {
           {canvasElements.length > 0 && (
             <div className="panel-section" style={{ borderBottom: '2px solid var(--border-strong)', background: 'var(--bg-tertiary)' }}>
               <div className="panel-section-title">图层 ({canvasElements.length})</div>
-              <div 
-                className="layer-list" 
+              <div
+                className="layer-list"
                 style={{ maxHeight: '380px', overflowY: 'auto' }}
                 onDragOver={handleLayerDragOver}
               >
@@ -2611,19 +3098,22 @@ function App() {
                     }}
                     id={`layer-${el.id.slice(0, 8)}`}
                   >
-                    <span className="layer-item-icon">◆</span>
-                    <span className="layer-item-name">{el.name}</span>
+                    {el.thumbnailUrl ? (
+                      <img src={el.thumbnailUrl} className="layer-item-thumbnail" alt={el.name} title={el.name} />
+                    ) : (
+                      <span className="layer-item-name" title={el.name}>{el.name}</span>
+                    )}
                     <div className="layer-item-actions">
-                      <button 
-                        className="btn-icon" 
+                      <button
+                        className="btn-icon"
                         style={{ width: '20px', height: '20px', fontSize: '14px', zIndex: 10, opacity: displayIndex === 0 ? 0.3 : 1 }}
                         onClick={(e) => displayIndex !== 0 && moveLayer(e, el, 'up')}
                         title="上移"
                       >
                         ↑
                       </button>
-                      <button 
-                        className="btn-icon" 
+                      <button
+                        className="btn-icon"
                         style={{ width: '20px', height: '20px', fontSize: '14px', zIndex: 10, opacity: displayIndex === arr.length - 1 ? 0.3 : 1 }}
                         onClick={(e) => displayIndex !== arr.length - 1 && moveLayer(e, el, 'down')}
                         title="下移"
@@ -2631,8 +3121,8 @@ function App() {
                         ↓
                       </button>
                       <div style={{ width: '1px', height: '12px', background: 'var(--border-subtle)', margin: '0 2px' }} />
-                      <button 
-                        className="btn-icon" 
+                      <button
+                        className="btn-icon"
                         style={{ width: '20px', height: '20px', fontSize: '12px', zIndex: 10 }}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2643,8 +3133,8 @@ function App() {
                       >
                         📋
                       </button>
-                      <button 
-                        className="btn-icon" 
+                      <button
+                        className="btn-icon"
                         style={{ width: '20px', height: '20px', fontSize: '12px', zIndex: 10, color: '#f87171' }}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2807,8 +3297,8 @@ function App() {
               {selectedElement.category === 'borders' && (
                 <div className="panel-section">
                   <div className="panel-section-title">高级操作</div>
-                  <button 
-                    className={`btn ${clipElementId === selectedElement.id ? 'btn-primary' : 'btn-ghost'}`} 
+                  <button
+                    className={`btn ${clipElementId === selectedElement.id ? 'btn-primary' : 'btn-ghost'}`}
                     onClick={() => toggleCanvasMask(selectedElement)}
                     style={{ width: '100%', gap: '8px' }}
                   >
@@ -2822,7 +3312,7 @@ function App() {
               <div className="no-selection-icon">🎯</div>
               <div className="no-selection-title">未选中元素</div>
               <div className="no-selection-hint">
-                从左侧点击添加元素到画布，<br/>
+                从左侧点击添加元素到画布，<br />
                 或在画布上选中已有元素来编辑属性
               </div>
             </div>
@@ -2831,58 +3321,101 @@ function App() {
         </aside>
       </div>
 
-      {/* ===== Saved Designs Modal ===== */}
+      {/* ===== Showcase Gallery Modal ===== */}
       {showSaveList && (
         <div className="modal-overlay" onClick={() => setShowSaveList(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '600px', maxWidth: '90vw' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <h2 className="modal-title" style={{ margin: 0 }}>📂 我的设计</h2>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '800px', maxWidth: '95vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h2 className="modal-title" style={{ margin: 0, fontSize: '20px' }}>🌍 作品展示中心</h2>
               <button className="btn-icon" onClick={() => setShowSaveList(false)}>✕</button>
             </div>
-            
-            {savedDesigns.length === 0 ? (
-              <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-tertiary)', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
-                <div style={{ fontSize: '48px', marginBottom: '16px', opacity: 0.5 }}>📝</div>
-                <div style={{ fontSize: '14px' }}>还没有保存任何设计</div>
-                <div style={{ fontSize: '12px', marginTop: '8px' }}>在画布中添加元素后，点击右上角的"保存"按钮即可保存到此处</div>
+
+            {/* Gallery Tabs */}
+            <div className="gallery-tabs">
+              <div
+                className={`gallery-tab ${galleryTab === 'featured' ? 'active' : ''}`}
+                onClick={() => setGalleryTab('featured')}
+              >
+                精选作品案例
               </div>
-            ) : (
-              <div style={{ 
-                display: 'grid', 
-                gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', 
-                gap: '16px',
-                maxHeight: '60vh',
-                overflowY: 'auto',
-                paddingRight: '8px'
-              }}>
-                {savedDesigns.map(design => (
-                  <div key={design.id} style={{
-                    padding: '16px',
-                    borderRadius: '12px',
-                    background: 'var(--bg-tertiary)',
-                    border: '1px solid var(--border-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s',
-                    position: 'relative'
-                  }} className="saved-design-card" onClick={() => loadDesign(design)}>
-                    <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '8px', fontSize: '14px' }}>
-                      {design.name}
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginBottom: '16px' }}>
-                      📅 {new Date(design.createdAt).toLocaleString()}
-                      <br/>
-                      🧱 图层数: {design.data.objects ? design.data.objects.length : 0}
-                    </div>
-                    <div style={{ marginTop: 'auto', display: 'flex', gap: '8px' }}>
-                      <button className="btn btn-primary" style={{ flex: 1, padding: '6px' }} onClick={(e) => { e.stopPropagation(); loadDesign(design); }}>打开</button>
-                      <button className="btn btn-ghost" style={{ padding: '6px' }} onClick={(e) => deleteSavedDesign(design.id, e)}>🗑️</button>
-                    </div>
-                  </div>
-                ))}
+              <div
+                className={`gallery-tab ${galleryTab === 'local' ? 'active' : ''}`}
+                onClick={() => setGalleryTab('local')}
+              >
+                我的本地草稿
               </div>
-            )}
+            </div>
+
+            <div style={{ maxHeight: '70vh', overflowY: 'auto', paddingRight: '8px', paddingBottom: '10px' }}>
+              {galleryTab === 'featured' ? (
+                <div className="featured-grid">
+                  {featuredWorks.map(work => (
+                    <div key={work.id} className="featured-card">
+                      <div className="featured-preview">
+                        <span style={{ filter: 'drop-shadow(0 4px 8px rgba(0,0,0,0.2))' }}>{work.thumbnail}</span>
+                        <div className="featured-badge">官方推荐</div>
+                      </div>
+                      <div className="featured-info">
+                        <div className="featured-title">{work.name}</div>
+                        <div className="featured-meta">由 {work.author} 创作 • 包含 {work.data.objects?.length || 0} 个图层</div>
+                        <button
+                          className="btn btn-primary"
+                          style={{ width: '100%', padding: '10px', fontSize: '13px' }}
+                          onClick={() => {
+                            loadDesign(work as any);
+                          }}
+                        >
+                          在此基础上创作 ✨
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  {savedDesigns.length === 0 ? (
+                    <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-tertiary)', background: 'var(--bg-tertiary)', borderRadius: '12px' }}>
+                      <div style={{ fontSize: '48px', marginBottom: '16px', opacity: 0.5 }}>📝</div>
+                      <div style={{ fontSize: '14px', fontWeight: 600 }}>还没有保存任何设计</div>
+                      <div style={{ fontSize: '12px', marginTop: '8px' }}>在画布中添加元素后，点击右上角的"保存"按钮即可保存到此处</div>
+                    </div>
+                  ) : (
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                      gap: '16px',
+                    }}>
+                      {savedDesigns.map(design => (
+                        <div key={design.id} style={{
+                          padding: '16px',
+                          borderRadius: '12px',
+                          background: 'var(--bg-tertiary)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s',
+                          position: 'relative'
+                        }} className="saved-design-card" onClick={() => loadDesign(design)}>
+                          <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px', fontSize: '14px' }}>
+                            {design.name}
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginBottom: '16px' }}>
+                            📅 {new Date(design.createdAt).toLocaleString()}
+                            <br />
+                            🧱 图层数: {design.data.objects ? design.data.objects.length : 0}
+                          </div>
+                          <div style={{ marginTop: 'auto', display: 'flex', gap: '8px' }}>
+                            <button className="btn btn-primary" style={{ flex: 1, padding: '7px' }} onClick={(e) => { e.stopPropagation(); loadDesign(design); }}>打开编辑</button>
+                            <button className="btn btn-ghost" style={{ padding: '7px', minWidth: '36px' }} onClick={(e) => deleteSavedDesign(design.id, e)}>🗑️</button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2919,6 +3452,40 @@ function App() {
 
             <div className="modal-actions">
               <button className="btn btn-ghost" onClick={() => setShowExport(false)}>取消</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===== Custom Dialog Modal ===== */}
+      {dialogState && (
+        <div className="modal-overlay" onClick={handleDialogClose} style={{ zIndex: 9999 }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ minWidth: '320px', maxWidth: '400px', padding: '24px' }}>
+            <h2 className="modal-title" style={{ marginBottom: '16px', fontSize: '18px' }}>
+              {dialogState.type === 'confirm' ? '⚠️ ' : '✏️ '}
+              {dialogState.title}
+            </h2>
+            <p style={{ fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '20px', lineHeight: 1.5 }}>
+              {dialogState.message}
+            </p>
+
+            {dialogState.type === 'prompt' && (
+              <input
+                type="text"
+                autoFocus
+                className="ai-input"
+                style={{ width: '100%', marginBottom: '4px' }}
+                value={dialogState.inputValue || ''}
+                onChange={e => setDialogState({ ...dialogState, inputValue: e.target.value })}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleDialogConfirm();
+                }}
+              />
+            )}
+
+            <div className="modal-actions" style={{ marginTop: '20px' }}>
+              <button className="btn btn-ghost" onClick={handleDialogClose}>取消</button>
+              <button className="btn btn-primary" onClick={handleDialogConfirm}>确定</button>
             </div>
           </div>
         </div>
